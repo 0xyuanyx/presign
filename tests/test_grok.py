@@ -128,3 +128,27 @@ def test_x_search_no_reports(load):
     reviewer.review(tx, call, evaluate(tx, call))
     assert reviewer.trace[0]["result"]["reported"] is False
     assert reviewer.trace[0]["result"]["sources"] == []
+
+
+def test_typed_data_review_uses_same_tools_and_rule_floor():
+    from presign.rules import evaluate_typed
+    from presign.typed import TypedData
+    from conftest import EXAMPLES
+
+    td = TypedData.from_file(EXAMPLES / "permit2-unlimited.json")
+    spender = td.message["spender"]
+    script = [
+        SimpleNamespace(tool_calls=[
+            tool_call("c1", "get_address_info", {"address": spender}),
+            tool_call("c2", "decode_with_signature", {"signature": "approve(address,uint256)"}),
+        ], content=""),
+        SimpleNamespace(tool_calls=[], content="spender is an EOA"),
+    ]
+    client = FakeClient(script, verdict("safe"))
+    reviewer = Reviewer(client, chain_with_spender_as_eoa())
+    out = reviewer.review_typed(td, evaluate_typed(td))
+
+    assert out.risk == "danger"  # rule floor still applies
+    assert reviewer.trace[0]["result"]["is_contract"] is False
+    assert "error" in reviewer.trace[1]["result"]  # no calldata to decode for a signature
+    assert any("EIP-712 signature request" in str(m) for m in client.log)

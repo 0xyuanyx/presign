@@ -8,6 +8,7 @@ import sys
 from .decode import DecodedCall
 from .rules import Flag, max_risk
 from .tx import Tx
+from .typed import TypedData, flatten
 
 _COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 _CODES = {"safe": "32", "caution": "33", "danger": "31", "dim": "2", "bold": "1"}
@@ -49,20 +50,41 @@ def flags_block(flags: list[Flag]) -> str:
     return "\n".join(f"  {c(LABEL[f.level], f.level)} {f.code}: {f.detail}" for f in flags)
 
 
-def rules_only(tx: Tx, call: DecodedCall, flags: list[Flag]) -> str:
+def header_typed(td: TypedData) -> str:
+    name = td.domain.get("name", "?")
+    lines = [c(f"presign · {td.chain_name} · EIP-712 signature", "bold")]
+    if td.signer:
+        lines.append(f"  signer    {td.signer}")
+    lines.append(f"  type      {td.primary_type} ({name}, {td.kind})")
+    if td.verifying_contract:
+        lines.append(f"  contract  {td.verifying_contract}")
+    return "\n".join(lines)
+
+
+def message(td: TypedData) -> str:
+    return "\n".join(c(f"  {k} = {_short(_maybe_int(v))}", "dim") for k, v in flatten(td.message))
+
+
+def transaction_parts(tx: Tx, call: DecodedCall) -> list[str]:
+    return [header(tx), c("Decoded", "bold") + "\n" + decoded(call)]
+
+
+def typed_parts(td: TypedData) -> list[str]:
+    return [header_typed(td), c("Message", "bold") + "\n" + message(td)]
+
+
+def rules_only(head: list[str], flags: list[Flag]) -> str:
     risk = max_risk(*(f.level for f in flags)) if flags else "safe"
     return "\n\n".join([
-        header(tx),
-        c("Decoded", "bold") + "\n" + decoded(call),
+        *head,
         c("Rule engine", "bold") + "\n" + flags_block(flags),
         f"{c(LABEL[risk], risk)}  (rules only, no Grok review)",
     ])
 
 
-def full(tx: Tx, call: DecodedCall, flags: list[Flag], verdict) -> str:
+def full(head: list[str], flags: list[Flag], verdict) -> str:
     parts = [
-        header(tx),
-        c("Decoded", "bold") + "\n" + decoded(call),
+        *head,
         c("Rule engine", "bold") + "\n" + flags_block(flags),
         f"{c(LABEL[verdict.risk], verdict.risk)}  {c(verdict.headline, 'bold')}",
         c("What happens", "bold") + "\n" + "\n".join(f"  {i}. {s}" for i, s in enumerate(verdict.what_happens, 1)),
@@ -78,6 +100,13 @@ def _with_depth(call: DecodedCall, depth: int = 0):
     yield depth, call
     for child in call.inner:
         yield from _with_depth(child, depth + 1)
+
+
+def _maybe_int(v):
+    """Typed data often carries big numbers as decimal strings."""
+    if isinstance(v, str) and v.isdigit():
+        return int(v)
+    return v
 
 
 def _short(v) -> str:

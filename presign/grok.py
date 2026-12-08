@@ -22,6 +22,7 @@ from .chain import Chain, lookup_signatures
 from .decode import DecodedCall, decode_with_signature
 from .rules import Flag, max_risk
 from .tx import Tx
+from .typed import TypedData
 
 DEFAULT_MODEL = os.environ.get("PRESIGN_MODEL", "grok-4.7")
 MAX_TOOL_ROUNDS = 6
@@ -36,9 +37,13 @@ class Verdict(BaseModel):
     confidence: Literal["low", "medium", "high"]
 
 
-SYSTEM_PROMPT = """You review Ethereum-compatible transactions right before a user signs them.
+SYSTEM_PROMPT = """You review Ethereum-compatible transactions and EIP-712 signature requests right
+before a user signs them.
 
-You receive the raw transaction, a local ABI decode, and findings from a deterministic rule engine.
+You receive either a raw transaction with a local ABI decode, or EIP-712 typed data, plus findings
+from a deterministic rule engine. A typed-data signature costs no gas and is not a transaction,
+but a signed Permit, Permit2 message or Seaport order lets someone else move the signer's assets
+later, so explain what the signature authorizes, for whom, how much, and until when.
 Rules:
 - Only state facts you got from the input or from tool results. If something is unknown, say so.
 - Use tools when they would change your answer: look up unknown function selectors, and check
@@ -124,23 +129,31 @@ class Reviewer:
         self.model = model
         self.language = language
         self.trace: list[dict] = []  # tool calls made, for --verbose and tests
+        self._chain_name, self._calldata = "", None
 
     def review(self, tx: Tx, call: DecodedCall, flags: list[Flag]) -> Verdict:
+        context = {"transaction": tx.to_dict(), "local_decode": call.to_dict()}
+        return self._review("transaction", context, flags, tx.chain_name, tx.data)
+
+    def review_typed(self, td: TypedData, flags: list[Flag]) -> Verdict:
+        return self._review("EIP-712 signature request", {"typed_data": td.to_dict()},
+                            flags, td.chain_name, None)
+
+    def _review(self, what: str, context: dict, flags: list[Flag], chain_name: str,
+                calldata: bytes | None) -> Verdict:
+        self._chain_name, self._calldata = chain_name, calldata
         context = json.dumps(
-            {
-                "transaction": tx.to_dict(),
-                "local_decode": call.to_dict(),
-                "rule_findings": [f.to_dict() for f in flags],
-            },
+            {**context, "rule_findings": [f.to_dict() for f in flags]},
             indent=2,
             ensure_ascii=False,
+            default=str,
         )
         sys_msg = system(SYSTEM_PROMPT.format(language=self.language))
 
         # Phase 1: investigate
         chat = self.client.chat.create(model=self.model, tools=TOOLS, tool_choice="auto")
         chat.append(sys_msg)
-        chat.append(user(f"Investigate this transaction before I sign it.\n\n{context}"))
+        chat.append(user(f"Investigate this {what} before I sign it.\n\n{context}"))
         notes = ""
         for _ in range(MAX_TOOL_ROUNDS):
             response = chat.sample()
@@ -150,7 +163,7 @@ class Reviewer:
             chat.append(response)
             for tc in response.tool_calls:
                 args = json.loads(tc.function.arguments or "{}")
-                result = self._run_tool(tc.function.name, args, tx)
+                result = self._run_tool(tc.function.name, args)
                 self.trace.append({"tool": tc.function.name, "args": args, "result": result})
                 chat.append(tool_result(json.dumps(result, ensure_ascii=False, default=str), tc.id))
 
@@ -168,15 +181,18 @@ class Reviewer:
         verdict.risk = max_risk(verdict.risk, floor)
         return verdict
 
-    def _run_tool(self, name: str, args: dict, tx: Tx) -> Any:
+    def _decode(self, signature: str) -> dict:
+        if not self._calldata:
+            raise ValueError("there is no calldata to decode")
+        return decode_with_signature(self._calldata, signature, source="lookup").to_dict()
+
+    def _run_tool(self, name: str, args: dict) -> Any:
         handlers: dict[str, Callable[[], Any]] = {
             "lookup_function_signature": lambda: {"candidates": lookup_signatures(args["selector"])},
-            "decode_with_signature": lambda: decode_with_signature(
-                tx.data, args["signature"], source="lookup"
-            ).to_dict(),
+            "decode_with_signature": lambda: self._decode(args["signature"]),
             "get_address_info": lambda: self.chain.address_info(args["address"]).to_dict(),
             "search_x_reports": lambda: search_x_reports(
-                self.client, self.model, args["address"], tx.chain_name
+                self.client, self.model, args["address"], self._chain_name
             ),
         }
         if name not in handlers:

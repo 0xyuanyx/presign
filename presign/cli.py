@@ -12,8 +12,9 @@ from eth_utils import is_address, to_checksum_address
 from . import render
 from .chain import AddressInfo, Chain
 from .decode import decode_calldata, walk
-from .rules import evaluate, max_risk
+from .rules import evaluate, evaluate_typed, max_risk
 from .tx import Tx
+from .typed import TypedData
 
 EXIT_CODE = {"safe": 0, "caution": 1, "danger": 2}
 
@@ -42,6 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     h = sub.add_parser("hash", parents=[common], help="explain an already-sent tx by hash")
     h.add_argument("tx_hash")
+
+    s = sub.add_parser("sign", parents=[common],
+                       help="check an EIP-712 signature request (eth_signTypedData_v4) from a JSON file")
+    s.add_argument("path")
     return p
 
 
@@ -67,22 +72,38 @@ def related_addresses(tx: Tx, call) -> list[str]:
     return seen
 
 
+def lookup_addresses(chain: Chain, addresses: list[str]) -> dict[str, AddressInfo]:
+    info: dict[str, AddressInfo] = {}
+    for addr in addresses:
+        try:
+            info[addr] = chain.address_info(addr)
+        except Exception as e:
+            print(f"warning: could not read {addr}: {e}", file=sys.stderr)
+    return info
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    tx = load_tx(args)
-    call = decode_calldata(tx.data)
 
-    chain = None
-    info: dict[str, AddressInfo] = {}
-    if not args.offline:
-        chain = Chain(tx.chain_id, args.rpc)
-        for addr in related_addresses(tx, call):
-            try:
-                info[addr] = chain.address_info(addr)
-            except Exception as e:
-                print(f"warning: could not read {addr}: {e}", file=sys.stderr)
-
-    flags = evaluate(tx, call, info)
+    if args.cmd == "sign":
+        td = TypedData.from_file(args.path)
+        if args.chain:
+            td.domain["chainId"] = args.chain
+        chain = None if args.offline else Chain(td.chain_id, args.rpc)
+        info = lookup_addresses(chain, td.addresses()) if chain else {}
+        flags = evaluate_typed(td, info)
+        head = render.typed_parts(td)
+        decoded_json = {"typed_data": td.to_dict()}
+        review = lambda reviewer: reviewer.review_typed(td, flags)  # noqa: E731
+    else:
+        tx = load_tx(args)
+        call = decode_calldata(tx.data)
+        chain = None if args.offline else Chain(tx.chain_id, args.rpc)
+        info = lookup_addresses(chain, related_addresses(tx, call)) if chain else {}
+        flags = evaluate(tx, call, info)
+        head = render.transaction_parts(tx, call)
+        decoded_json = {"decoded": call.to_dict()}
+        review = lambda reviewer: reviewer.review(tx, call, flags)  # noqa: E731
 
     use_grok = not args.offline and os.environ.get("XAI_API_KEY")
     if not use_grok:
@@ -90,10 +111,10 @@ def main(argv: list[str] | None = None) -> int:
             print("note: XAI_API_KEY not set, showing rule engine only", file=sys.stderr)
         risk = max_risk(*(f.level for f in flags)) if flags else "safe"
         if args.json:
-            print(json.dumps({"risk": risk, "decoded": call.to_dict(),
+            print(json.dumps({"risk": risk, **decoded_json,
                               "flags": [f.to_dict() for f in flags]}, indent=2, ensure_ascii=False))
         else:
-            print(render.rules_only(tx, call, flags))
+            print(render.rules_only(head, flags))
         return EXIT_CODE[risk]
 
     from xai_sdk import Client
@@ -106,17 +127,17 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model or DEFAULT_MODEL,
         language="Korean" if args.lang == "ko" else "English",
     )
-    verdict = reviewer.review(tx, call, flags)
+    verdict = review(reviewer)
 
     if args.verbose:
         for t in reviewer.trace:
             print(f"[tool] {t['tool']}({json.dumps(t['args'])}) -> {json.dumps(t['result'], default=str)[:200]}",
                   file=sys.stderr)
     if args.json:
-        print(json.dumps({"verdict": verdict.model_dump(), "decoded": call.to_dict(),
+        print(json.dumps({"verdict": verdict.model_dump(), **decoded_json,
                           "flags": [f.to_dict() for f in flags]}, indent=2, ensure_ascii=False))
     else:
-        print(render.full(tx, call, flags, verdict))
+        print(render.full(head, flags, verdict))
     return EXIT_CODE[verdict.risk]
 
 
