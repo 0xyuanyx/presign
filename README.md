@@ -50,9 +50,11 @@ Real output from `grok-4.7`. With `-v`, the tool calls Grok made on its own for 
        -> contract, USD Coin / USDC / 6 decimals
 [tool] get_address_info({"address": "0x9fE4...a6e0"})
        -> no code (EOA)
+[tool] search_x_reports({"address": "0x9fE4...a6e0"})
+       -> NO_REPORTS: no X posts clearly refer to this address as a scam or drainer
 ```
 
-The selector lookup returns four colliding signatures, and Grok keeps the one that matches the calldata and the target contract. It then confirms the token and finds that the spender is a plain wallet. The output defaults to Korean (`--lang ko`), the author's language.
+The selector lookup returns four colliding signatures, and Grok keeps the one that matches the calldata and the target contract. It then confirms the token, finds that the spender is a plain wallet, and searches X for scam reports about it. Finding none, the verdict adds: "That only means no reports, not that it is safe." The output defaults to Korean (`--lang ko`), the author's language.
 
 ## How it works
 
@@ -67,6 +69,7 @@ tx (fields, JSON file, or tx hash)
    - lookup_function_signature   4byte / openchain
    - decode_with_signature       re-decode with a candidate ABI
    - get_address_info            contract or EOA? token name/symbol/decimals
+   - search_x_reports            scam/drainer reports on X (Grok + x_search)
         │
         ▼
  Grok, phase 2: judge (structured output → Verdict)
@@ -79,7 +82,8 @@ Three decisions shape the design:
 
 - **Rules set a floor that the model can't lower.** Unlimited approvals, `setApprovalForAll`, and calldata sent to an EOA are caught deterministically. Grok can explain them or add risks the rules missed. It can never turn a rule-based `danger` into `safe`.
 - **Investigation and judgment are separate requests.** Phase 1 lets Grok call tools freely. Phase 2 has no tools and must return the `Verdict` schema (risk, headline, step-by-step effect, red flags, recommendation, confidence). The CLI never parses free text.
-- **Every tool is read-only.** `eth_getCode`, `eth_call` for token metadata, and public signature databases. Nothing in this repo can sign or send.
+- **Every tool is read-only.** `eth_getCode`, `eth_call` for token metadata, public signature databases, and X search. Nothing in this repo can sign or send.
+- **X reports are evidence, not proof.** `search_x_reports` runs a separate Grok request with xAI's server-side `x_search` tool, matching both the full address and the shortened `0x1234...abcd` form people post. It returns `REPORTED` / `NO_REPORTS`, a summary, and source links. Post text is treated as untrusted data. A report can raise the risk, but finding no reports never lowers it.
 
 ## Install
 
@@ -142,14 +146,14 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The tests cover decoding, every rule, RPC parsing, and the Grok tool loop. A fake client checks that tool results go back to the model, that the judge step runs without tools, and that the model can't downgrade a rule finding. No API key or network is needed.
+The tests cover decoding, every rule, RPC parsing, the Grok tool loop, and the X search sub-request. A fake client checks that tool results go back to the model, that the judge step runs without tools, and that the model can't downgrade a rule finding. No API key or network is needed.
 
 ## Roadmap
 
 - Wallet integration: run `presign` as the pre-sign step in [Ouryn-Wallet](https://github.com/0xyuanyx/Ouryn-Wallet)
 - Balance-diff simulation (`eth_simulateV1`) so Grok sees actual asset movements, not just intent
 - EIP-712 typed-data signatures (Permit2, Seaport orders), the other half of drainer attacks
-- Address reputation as an extra tool
+- More address reputation sources (on-chain labels, phishing lists) next to X reports
 
 ## License
 
