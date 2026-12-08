@@ -5,7 +5,7 @@ Explain an EVM transaction in plain language **before** you sign it.
 Wallet popups show a hex blob and a gas fee. Most wallet drains don't exploit a bug. The user signs something they didn't understand: an unlimited `approve`, a `setApprovalForAll`, or calldata sent to an address that isn't even a contract. `presign` decodes the transaction, runs deterministic safety rules, and then has **Grok** investigate it with read-only tools and return a structured verdict that a non-developer can act on.
 
 ```
-$ presign file examples/unlimited-approve.json --offline
+$ presign file examples/unlimited-approve.json --lang en
 
 presign · Ethereum
   from   0x5B38Da6a701c568545dCfcB03FcB875f56beddC4
@@ -19,11 +19,40 @@ Decoded
 
 Rule engine
   DANGER UNLIMITED_APPROVAL: Grants 0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0 permission to move ALL of this token, with no expiry.
+  DANGER APPROVE_TO_EOA: Spender 0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0 is a regular account, not a protocol contract. Approvals to personal wallets are how most drainers work.
 
-DANGER  (rules only, no Grok review)
+DANGER  Gives a personal wallet unlimited permission to take all your USDC
+
+What happens
+  1. This sends no ETH.
+  2. It asks the real USD Coin (USDC) contract to approve another address to spend your USDC.
+  3. The amount is unlimited and does not expire.
+  4. That address can move all of your USDC, including tokens you receive later, until you revoke the approval.
+
+Red flags
+  - The approval is unlimited, not a one-time or capped payment.
+  - The spender is a regular wallet with no contract code, not a known protocol. Approvals to personal wallets are a common way drainers empty tokens.
+  - Who controls that wallet is unknown.
+
+Recommendation
+  Do not sign. Reject this transaction.
+
+confidence: high
 ```
 
-With `XAI_API_KEY` set (and no `--offline`), the output continues with Grok's verdict: a one-line headline, what happens step by step, red flags, a recommendation, and a confidence level. Token amounts appear in human units because Grok looks up the token's decimals.
+Real output from `grok-4.7`. With `-v`, the tool calls Grok made on its own for that run are printed:
+
+```
+[tool] lookup_function_signature({"selector": "0x095ea7b3"})
+       -> approve(address,uint256), sign_szabo_bytecode(bytes16,uint128),
+          watch_tg_invmru_2f69f1b(address,address), _SIMONdotBLACK_(int8[],int224[],int256,int64,uint248[])
+[tool] get_address_info({"address": "0xA0b8...eB48"})
+       -> contract, USD Coin / USDC / 6 decimals
+[tool] get_address_info({"address": "0x9fE4...a6e0"})
+       -> no code (EOA)
+```
+
+The selector lookup returns four colliding signatures, and Grok keeps the one that matches the calldata and the target contract. It then confirms the token and finds that the spender is a plain wallet. The output defaults to Korean (`--lang ko`), the author's language.
 
 ## How it works
 
