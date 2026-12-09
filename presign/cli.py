@@ -121,10 +121,11 @@ def main(argv: list[str] | None = None) -> int:
 
     from .grok import DEFAULT_MODEL, Reviewer
 
+    model = args.model or DEFAULT_MODEL
     reviewer = Reviewer(
         Client(),
         chain,
-        model=args.model or DEFAULT_MODEL,
+        model=model,
         language="Korean" if args.lang == "ko" else "English",
     )
     verdict = review(reviewer)
@@ -134,10 +135,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[tool] {t['tool']}({json.dumps(t['args'])}) -> {json.dumps(t['result'], default=str)[:200]}",
                   file=sys.stderr)
     if args.json:
-        print(json.dumps({"verdict": verdict.model_dump(), **decoded_json,
+        print(json.dumps({"model": model, "verdict": verdict.model_dump(), **decoded_json,
                           "flags": [f.to_dict() for f in flags]}, indent=2, ensure_ascii=False))
     else:
-        print(render.full(head, flags, verdict))
+        print(render.full(head, flags, verdict, model=model))
     return EXIT_CODE[verdict.risk]
 
 

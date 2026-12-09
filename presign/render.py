@@ -82,7 +82,10 @@ def rules_only(head: list[str], flags: list[Flag]) -> str:
     ])
 
 
-def full(head: list[str], flags: list[Flag], verdict) -> str:
+def full(head: list[str], flags: list[Flag], verdict, model: str | None = None) -> str:
+    if model and head:
+        title, _, rest = head[0].partition("\n")
+        head = [title + f" · {model}" + ("\n" + rest if rest else ""), *head[1:]]
     parts = [
         *head,
         c("Rule engine", "bold") + "\n" + flags_block(flags),

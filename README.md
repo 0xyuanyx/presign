@@ -7,7 +7,7 @@ Wallet popups show a hex blob and a gas fee. Most wallet drains don't exploit a 
 ```
 $ presign file examples/unlimited-approve.json --lang en
 
-presign · Ethereum
+presign · Ethereum · grok-4.7
   from   0x5B38Da6a701c568545dCfcB03FcB875f56beddC4
   to     0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48
   value  0 ETH
